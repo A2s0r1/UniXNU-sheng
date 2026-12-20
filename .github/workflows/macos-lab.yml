@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-lab-${{ github.ref }}-${{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
+  group: macos-lab-github.ref−{{ github.ref }}-{{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
   cancel-in-progress: false
 
 jobs:
@@ -139,8 +139,8 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
+          key: sheng-macos27-dual132-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-dual132-v1-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -197,7 +197,7 @@ jobs:
               + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
               + os.environ['PAGE_SIZE'].encode()
           )
-          key = f"sheng-macos27-kernel-v2-{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
+          key = f"sheng-macos27-kernel-dual132-v1-{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('key=' + key + '\n')
           PYTHON
@@ -213,6 +213,36 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
             ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+
+      - name: Apply dual-boot layout and unixnu root patch
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          board = Path('device/board.toml')
+          t = board.read_text()
+          reps = [
+              ('"first_lba" = 3094592', '"first_lba" = 29403904'),
+              ('"last_lba" = 64007162', '"last_lba" = 64006911'),
+              ('"data_gib" = 210', '"data_gib" = 110'),
+          ]
+          for old, new in reps:
+              if t.count(old) != 1:
+                  raise SystemExit('expected exactly one ' + repr(old) + ', got ' + str(t.count(old)))
+              t = t.replace(old, new)
+          board.write_text(t)
+          root = Path('device/drivers/ShengUfs/RootLayout.h')
+          r = root.read_text()
+          old = 'static const char wanted[] = "userdata";'
+          new = 'static const char wanted[] = "unixnu";'
+          if r.count(old) != 1:
+              raise SystemExit('expected one RootLayout wanted line, got ' + str(r.count(old)))
+          root.write_text(r.replace(old, new))
+          print('patched board.toml userdata range 29403904..64006911, data_gib 110; RootLayout wanted=unixnu')
+          PY
+          git -C device diff --stat
+          grep -n 'first_lba\|last_lba\|"data_gib" =' device/board.toml | head -8
+          grep -n 'static const char wanted' device/drivers/ShengUfs/RootLayout.h
 
       - name: Prepare installation
         working-directory: UniXNU
@@ -263,16 +293,16 @@ jobs:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           mkdir -p artifacts
-          cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" artifacts/
-          [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" artifacts/
-          if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
+          cp "WORK_DIR"/boot/boot*.img "WORK_DIR"/boot/boot*.img "WORK_DIR/payload/payload.img" "WORK_DIR/kernel/kernel.macho" "WORK_DIR/kernel/kernel.macho" "WORK_DIR/package.manifest.json" artifacts/
+          [ -f "WORK_DIR/runtime/data.dbr" ] && cp "WORK_DIR/runtime/data.dbr" ] && cp "WORK_DIR/runtime/data.dbr" artifacts/
+          if [ "BUILD_ROOT_STORAGE" = true ] && [ -f "BUILD_ROOT_STORAGE" = true ] && [ -f "WORK_DIR/userdata/userdata-root.img" ]; then
             cp "$WORK_DIR/userdata/userdata-root.json" artifacts/
             zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-${{ inputs.page_size }}
+          name: sheng-macos-27-dual132-${{ inputs.page_size }}
           path: artifacts/
           compression-level: 0
           retention-days: 1
@@ -292,7 +322,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-dual132-v1-{{ inputs.page_size }}-{{ inputs.page_size }}-{{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -305,7 +335,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
+          key: {{ steps.kernel-sdk.outputs.key }}-{{ steps.kernel-sdk.outputs.key }}-{{ github.run_id }}
           path: |
             ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
