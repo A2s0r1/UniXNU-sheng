@@ -34,7 +34,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-lab-github.ref−{{ github.ref }}-{{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
+  group: macos-lab-${{ github.ref }}-{{ inputs.export_build_inputs && 'inputs' || 'images' }}-${{ inputs.page_size }}
   cancel-in-progress: false
 
 jobs:
@@ -293,9 +293,9 @@ jobs:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           mkdir -p artifacts
-          cp "WORK_DIR"/boot/boot*.img "WORK_DIR"/boot/boot*.img "WORK_DIR/payload/payload.img" "WORK_DIR/kernel/kernel.macho" "WORK_DIR/kernel/kernel.macho" "WORK_DIR/package.manifest.json" artifacts/
-          [ -f "WORK_DIR/runtime/data.dbr" ] && cp "WORK_DIR/runtime/data.dbr" ] && cp "WORK_DIR/runtime/data.dbr" artifacts/
-          if [ "BUILD_ROOT_STORAGE" = true ] && [ -f "BUILD_ROOT_STORAGE" = true ] && [ -f "WORK_DIR/userdata/userdata-root.img" ]; then
+          cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" artifacts/
+          [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" artifacts/
+          if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
             cp "$WORK_DIR/userdata/userdata-root.json" artifacts/
             zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o artifacts/userdata-root.img.zst
           fi
@@ -322,7 +322,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-dual132-v1-{{ inputs.page_size }}-{{ inputs.page_size }}-{{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-dual132-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -335,7 +335,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: {{ steps.kernel-sdk.outputs.key }}-{{ steps.kernel-sdk.outputs.key }}-{{ github.run_id }}
+          key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
           path: |
             ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
