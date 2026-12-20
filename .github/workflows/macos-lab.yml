@@ -16,7 +16,15 @@ on:
         description: UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)
         type: choice
         options: ["all", "8gb", "12gb", "16gb"]
-        default: "all"
+        default: "8gb"
+      data_size_gib:
+        description: macOS persistent Data volume size in GiB (e.g. 130 for 256GB dual-boot with 80GiB Android)
+        type: string
+        default: "130"
+      fresh_data_seed:
+        description: Discard any cached data.dbr and create a fresh Data seed of data_size_gib
+        type: boolean
+        default: false
       root_storage:
         description: Build the userdata root image
         type: boolean
@@ -110,12 +118,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/uefi-sheng
-          ref: 5ab39e04dc2a06476681588376efde1631f2bb33
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
           path: uefi-sheng
           submodules: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
+
+      - name: Patch ShengUfs & board.toml for unixnu dual-boot
+        env:
+          DATA_SIZE_GIB: ${{ inputs.data_size_gib }}
+        run: |
+          python3 device/scripts/patch-dual-boot.py \
+            --root-layout device/drivers/ShengUfs/RootLayout.h \
+            --board-toml device/board.toml \
+            --data-gib "${DATA_SIZE_GIB:-130}"
 
       - name: Select Xcode
         run: |
@@ -139,8 +156,10 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
+          key: sheng-macos27-dual-${{ inputs.data_size_gib }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            sheng-macos27-dual-${{ inputs.data_size_gib }}-${{ inputs.page_size }}-${{ runner.os }}-
+            sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -148,6 +167,18 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
+
+      - name: Ensure matching Data seed
+        env:
+          FRESH_DATA_SEED: ${{ inputs.fresh_data_seed }}
+          MATCHED_KEY: ${{ steps.build-cache.outputs.cache-matched-key }}
+          EXPECTED_PREFIX: sheng-macos27-dual-${{ inputs.data_size_gib }}-
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          if [ "$FRESH_DATA_SEED" = "true" ] || [[ "$MATCHED_KEY" != "$EXPECTED_PREFIX"* ]]; then
+            echo "Removing stale/mismatched data.dbr (matched_key='$MATCHED_KEY', expected='$EXPECTED_PREFIX*')"
+            rm -f "$WORK_DIR/runtime/data.dbr"
+          fi
 
       - name: Install build tools
         run: |
@@ -272,7 +303,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos-27-${{ inputs.page_size }}
+          name: sheng-macos-27-dual-${{ inputs.data_size_gib }}g-${{ inputs.page_size }}
           path: artifacts/
           compression-level: 0
           retention-days: 1
@@ -292,7 +323,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-dual-${{ inputs.data_size_gib }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
