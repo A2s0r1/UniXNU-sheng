@@ -648,6 +648,7 @@ extern int sheng_panel_power_stats(uint32_t out[8]) __attribute__((weak_import))
 extern int sheng_cpufreq_bright_save_control(int set, int value) __attribute__((weak_import));
 extern int armcpu_sleep_psci_control(int set, uint32_t value) __attribute__((weak_import));
 extern int native_ufs_ah8_control(int set, int value) __attribute__((weak_import));
+extern int native_ufs_boot_slot_control(int set, int value) __attribute__((weak_import));
 extern volatile uint32_t native_ufs_readv_enabled __attribute__((weak_import));
 extern int sheng_wifi_aspm_control(int set, int value) __attribute__((weak_import));
 extern volatile uint32_t sheng_wifi_sleep_off_enabled __attribute__((weak_import));
@@ -794,6 +795,22 @@ static int unixnu_ufs_ah8 SYSCTL_HANDLER_ARGS {
 static const char d_ufs_ah8[] BDE_DC = "UFS Auto-Hibern8 idle timer in ms (0=off, 1..1000)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_ufs_ah8, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
             NULL, 0, unixnu_ufs_ah8, "I", d_ufs_ah8);
+
+static int unixnu_boot_slot SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&native_ufs_boot_slot_control) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = native_ufs_boot_slot_control(0, 0);
+  if (value < 0) return EIO;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value != 0 && value != 1) return EINVAL;
+  return native_ufs_boot_slot_control(1, value) < 0 ? EIO : 0;
+}
+static const char d_boot_slot[] BDE_DC = "Active Qualcomm A/B boot slot (0=A, 1=B)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_boot_slot, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_boot_slot, "I", d_boot_slot);
 
 static int unixnu_ufs_readv SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

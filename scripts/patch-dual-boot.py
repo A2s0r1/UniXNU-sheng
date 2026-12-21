@@ -9,6 +9,7 @@
 """
 import argparse
 import re
+import shutil
 from pathlib import Path
 
 
@@ -143,6 +144,21 @@ def patch_board_toml(path: Path, data_gib: int) -> None:
     print(f"{path}: set macOS 27.3 data_gib = {data_gib}")
 
 
+def patch_slot_switch(ufs_dir: Path, header_src: Path) -> None:
+    dst = ufs_dir / "SlotSwitch.h"
+    shutil.copyfile(header_src, dst)
+    native_ufs = ufs_dir / "NativeUfs.cpp"
+    text = native_ufs.read_text()
+    if '#include "SlotSwitch.h"' in text:
+        print(f"{native_ufs}: already includes SlotSwitch.h")
+        return
+    marker = 'extern "C" int native_ufs_part_find ('
+    if marker not in text:
+        raise SystemExit(f"error: marker not found in {native_ufs}")
+    native_ufs.write_text(text.replace(marker, '#include "SlotSwitch.h"\n\n' + marker, 1))
+    print(f"{native_ufs}: wired SlotSwitch.h (native_ufs_boot_slot_control)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root-layout", type=Path, required=True, help="Path to ShengUfs/RootLayout.h")
@@ -153,6 +169,9 @@ def main() -> None:
         raise SystemExit(f"error: data_gib out of range (16..900): {args.data_gib}")
     patch_root_layout(args.root_layout)
     patch_board_toml(args.board_toml, args.data_gib)
+    slot_header = Path(__file__).resolve().parent / "sheng-slot-switch.h"
+    if slot_header.is_file():
+        patch_slot_switch(args.root_layout.parent, slot_header)
 
 
 if __name__ == "__main__":
