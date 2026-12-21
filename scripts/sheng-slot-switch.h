@@ -4,7 +4,15 @@
 // Pure GPT transform is host-testable when SHENG_SLOT_SWITCH_HOST_TEST is defined.
 
 #ifndef SHENG_SLOT_SWITCH_HOST_TEST
-static IOReturn hostWriteGpt4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src)
+static char gSlotSwitchDiag[192] = "idle";
+
+static void slotDiagSet (const char *step, uint8_t lun, uint32_t a, uint32_t b)
+{
+  snprintf (gSlotSwitchDiag, sizeof (gSlotSwitchDiag), "%s lun=%u a=0x%x b=0x%x", step, lun, a, b);
+  IOLog ("NativeUfs slotSwitch: %s\n", gSlotSwitchDiag);
+}
+
+static IOReturn hostWriteGpt4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, uint32_t *scsiOut)
 {
   if (!gHost.ready || !src || !blocks || blocks > 4 || (lun != 0 && lun != 4) || lba > 0xffffffffULL) {
     return kIOReturnBadArgument;
@@ -12,7 +20,8 @@ static IOReturn hostWriteGpt4k (uint8_t lun, uint64_t lba, uint32_t blocks, cons
   bool pooled;
   const UfsSlot slot = hostSlotTake (&pooled);
   memcpy (slot.data, src, blocks * 4096U);
-  uint8_t cdb[10] = { 0x2a, 0x08, uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
+  // Use FUA=0 (matching RootCommands.h hostWrite4k) and flush via hostSyncCacheLun afterward.
+  uint8_t cdb[10] = { 0x2a, 0x00, uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
   uint32_t scsi = 0;
   IOReturn status;
@@ -20,6 +29,7 @@ static IOReturn hostWriteGpt4k (uint8_t lun, uint64_t lba, uint32_t blocks, cons
     status = hostScsiDir (slot, lun, cdb, 10, 1, blocks * 4096U, 15000000, &scsi);
     if (!hostRetryable (status, scsi, attempt)) break;
   }
+  if (scsiOut) *scsiOut = scsi;
   hostSlotGive (slot, pooled);
   return status;
 }
@@ -194,22 +204,36 @@ static int slotSwitchOneLun (uint8_t lun, int targetSlot, bool dryRun, int *dete
   uint8_t *entries = static_cast<uint8_t *> (IOMalloc (4 * 4096));
   uint8_t *verifyHdr = static_cast<uint8_t *> (IOMalloc (4096));
   int rc = -1;
-  if (priHdr && bakHdr && entries && verifyHdr) {
-    uint32_t priCount = 0, priEntCrc = 0, bakCount = 0, bakEntCrc = 0;
+  if (!priHdr || !bakHdr || !entries || !verifyHdr) {
+    slotDiagSet ("oom", lun, 0, 0);
+  } else {
+    uint32_t priCount = 0, priEntCrc = 0, bakCount = 0, bakEntCrc = 0, scsi = 0;
     uint64_t priEntLba = 0, bakLba = 0, bakEntLba = 0, bakOtherLba = 0;
-    if (hostRead4k (lun, 1, 1, priHdr) == kIOReturnSuccess &&
-        slotValidateHeader (priHdr, 1, &priCount, &priEntLba, &priEntCrc, &bakLba) &&
-        hostRead4k (lun, bakLba, 1, bakHdr) == kIOReturnSuccess &&
-        slotValidateHeader (bakHdr, bakLba, &bakCount, &bakEntLba, &bakEntCrc, &bakOtherLba) &&
-        bakOtherLba == 1 && priCount == bakCount && priEntCrc == bakEntCrc) {
+    IOReturn st = hostRead4k (lun, 1, 1, priHdr);
+    if (st != kIOReturnSuccess) {
+      slotDiagSet ("read_pri_hdr", lun, uint32_t (st), 0);
+    } else if (!slotValidateHeader (priHdr, 1, &priCount, &priEntLba, &priEntCrc, &bakLba)) {
+      slotDiagSet ("val_pri_hdr", lun, le32 (priHdr), le32 (priHdr + 16));
+    } else if ((st = hostRead4k (lun, bakLba, 1, bakHdr)) != kIOReturnSuccess) {
+      slotDiagSet ("read_bak_hdr", lun, uint32_t (st), uint32_t (bakLba));
+    } else if (!slotValidateHeader (bakHdr, bakLba, &bakCount, &bakEntLba, &bakEntCrc, &bakOtherLba) ||
+               bakOtherLba != 1 || priCount != bakCount) {
+      slotDiagSet ("val_bak_hdr", lun, priCount, bakCount);
+    } else {
       const uint32_t blocks = (priCount * 128 + 4095) / 4096;
-      if (blocks >= 1 && blocks <= 4 &&
-          hostRead4k (lun, priEntLba, blocks, entries) == kIOReturnSuccess &&
-          rootCrc32 (entries, priCount * 128) == priEntCrc) {
+      if (blocks < 1 || blocks > 4) {
+        slotDiagSet ("bad_blocks", lun, blocks, priCount);
+      } else if ((st = hostRead4k (lun, priEntLba, blocks, entries)) != kIOReturnSuccess) {
+        slotDiagSet ("read_entries", lun, uint32_t (st), blocks);
+      } else if (rootCrc32 (entries, priCount * 128) != priEntCrc) {
+        slotDiagSet ("entries_crc", lun, rootCrc32 (entries, priCount * 128), priEntCrc);
+      } else {
         if (detectedSlotOut) *detectedSlotOut = slotDetectActiveInEntries (entries, priCount);
         if (dryRun) {
           rc = 0;
-        } else if (slotTransformEntries (entries, priCount, targetSlot) > 0) {
+        } else if (slotTransformEntries (entries, priCount, targetSlot) <= 0) {
+          slotDiagSet ("transform", lun, uint32_t (targetSlot), priCount);
+        } else {
           const uint32_t newEntCrc = rootCrc32 (entries, priCount * 128);
           const uint32_t priHdrBytes = le32 (priHdr + 12);
           const uint32_t bakHdrBytes = le32 (bakHdr + 12);
@@ -217,16 +241,22 @@ static int slotSwitchOneLun (uint8_t lun, int targetSlot, bool dryRun, int *dete
           slotPutLe32 (bakHdr + 16, rootCrc32 (bakHdr, bakHdrBytes, true));
           slotPutLe32 (priHdr + 88, newEntCrc);
           slotPutLe32 (priHdr + 16, rootCrc32 (priHdr, priHdrBytes, true));
-          // UEFI backup-first write order, FUA on every write, then SYNCHRONIZE CACHE(10) + readback check.
-          if (hostWriteGpt4k (lun, bakEntLba, blocks, entries) == kIOReturnSuccess &&
-              hostWriteGpt4k (lun, bakLba, 1, bakHdr) == kIOReturnSuccess &&
-              hostWriteGpt4k (lun, priEntLba, blocks, entries) == kIOReturnSuccess &&
-              hostWriteGpt4k (lun, 1, 1, priHdr) == kIOReturnSuccess &&
-              hostSyncCacheLun (lun) == kIOReturnSuccess &&
-              hostRead4k (lun, 1, 1, verifyHdr) == kIOReturnSuccess &&
-              memcmp (verifyHdr, priHdr, 4096) == 0 &&
-              hostRead4k (lun, bakLba, 1, verifyHdr) == kIOReturnSuccess &&
-              memcmp (verifyHdr, bakHdr, 4096) == 0) {
+          // UEFI backup-first write order, then SYNCHRONIZE CACHE(10) + readback check.
+          if ((st = hostWriteGpt4k (lun, bakEntLba, blocks, entries, &scsi)) != kIOReturnSuccess) {
+            slotDiagSet ("wr_bak_ent", lun, uint32_t (st), scsi);
+          } else if ((st = hostWriteGpt4k (lun, bakLba, 1, bakHdr, &scsi)) != kIOReturnSuccess) {
+            slotDiagSet ("wr_bak_hdr", lun, uint32_t (st), scsi);
+          } else if ((st = hostWriteGpt4k (lun, priEntLba, blocks, entries, &scsi)) != kIOReturnSuccess) {
+            slotDiagSet ("wr_pri_ent", lun, uint32_t (st), scsi);
+          } else if ((st = hostWriteGpt4k (lun, 1, 1, priHdr, &scsi)) != kIOReturnSuccess) {
+            slotDiagSet ("wr_pri_hdr", lun, uint32_t (st), scsi);
+          } else if ((st = hostSyncCacheLun (lun)) != kIOReturnSuccess) {
+            slotDiagSet ("sync_cache", lun, uint32_t (st), 0);
+          } else if ((st = hostRead4k (lun, 1, 1, verifyHdr)) != kIOReturnSuccess || memcmp (verifyHdr, priHdr, 4096) != 0) {
+            slotDiagSet ("verify_pri", lun, uint32_t (st), le32 (verifyHdr + 16));
+          } else if ((st = hostRead4k (lun, bakLba, 1, verifyHdr)) != kIOReturnSuccess || memcmp (verifyHdr, bakHdr, 4096) != 0) {
+            slotDiagSet ("verify_bak", lun, uint32_t (st), le32 (verifyHdr + 16));
+          } else {
             rc = 0;
           }
         }
@@ -240,21 +270,35 @@ static int slotSwitchOneLun (uint8_t lun, int targetSlot, bool dryRun, int *dete
   return rc;
 }
 
+extern "C" size_t native_ufs_boot_slot_diag (char *buf, size_t cap)
+{
+  if (!buf || !cap) return 0;
+  size_t len = strlen (gSlotSwitchDiag);
+  if (len >= cap) len = cap - 1;
+  memcpy (buf, gSlotSwitchDiag, len);
+  buf[len] = 0;
+  return len;
+}
+
 extern "C" int native_ufs_boot_slot_control (int set, int value)
 {
-  if (!gHost.ready) return -1;
+  if (!gHost.ready) { slotDiagSet ("not_ready", 0, 0, 0); return -1; }
   int current = -1;
   if (slotSwitchOneLun (4, 0, true, &current) != 0 || current < 0) return -1;
   if (!set) return current;
   if (value != 0 && value != 1) return -1;
-  if (value == current) return current;
+  if (value == current) { slotDiagSet ("noop", 4, uint32_t (current), uint32_t (value)); return current; }
   // Validate LUN 0 GPT before modifying anything.
   if (slotSwitchOneLun (0, value, true, nullptr) != 0) return -1;
   if (slotSwitchOneLun (0, value, false, nullptr) != 0) return -1;
   if (slotSwitchOneLun (4, value, false, nullptr) != 0) return -1;
   // Update UFS bBootLunEn (0x00): 1 = LUN 1 (xbl_a), 2 = LUN 2 (xbl_b).
-  if (hostQueryWriteAttr (0x00, value == 0 ? 1U : 2U) != kIOReturnSuccess) return -1;
-  IOLog ("NativeUfs: switched active A/B boot slot %d -> %d\n", current, value);
+  const IOReturn qst = hostQueryWriteAttr (0x00, value == 0 ? 1U : 2U);
+  if (qst != kIOReturnSuccess) {
+    slotDiagSet ("boot_lun_en", 0, uint32_t (qst), value == 0 ? 1U : 2U);
+    return -1;
+  }
+  slotDiagSet ("ok", 4, uint32_t (current), uint32_t (value));
   return value;
 }
 #endif

@@ -649,6 +649,7 @@ extern int sheng_cpufreq_bright_save_control(int set, int value) __attribute__((
 extern int armcpu_sleep_psci_control(int set, uint32_t value) __attribute__((weak_import));
 extern int native_ufs_ah8_control(int set, int value) __attribute__((weak_import));
 extern int native_ufs_boot_slot_control(int set, int value) __attribute__((weak_import));
+extern size_t native_ufs_boot_slot_diag(char *buf, size_t cap) __attribute__((weak_import));
 extern volatile uint32_t native_ufs_readv_enabled __attribute__((weak_import));
 extern int sheng_wifi_aspm_control(int set, int value) __attribute__((weak_import));
 extern volatile uint32_t sheng_wifi_sleep_off_enabled __attribute__((weak_import));
@@ -811,6 +812,17 @@ static int unixnu_boot_slot SYSCTL_HANDLER_ARGS {
 static const char d_boot_slot[] BDE_DC = "Active Qualcomm A/B boot slot (0=A, 1=B)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_boot_slot, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
             NULL, 0, unixnu_boot_slot, "I", d_boot_slot);
+
+static int unixnu_boot_slot_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&native_ufs_boot_slot_diag) return ENOTSUP;
+  char text[192];
+  const size_t n = native_ufs_boot_slot_diag(text, sizeof text);
+  return SYSCTL_OUT(req, text, n + 1);
+}
+static const char d_boot_slot_diag[] BDE_DC = "Last A/B boot-slot switcher diagnostic";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_boot_slot_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_boot_slot_diag, "A", d_boot_slot_diag);
 
 static int unixnu_ufs_readv SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
