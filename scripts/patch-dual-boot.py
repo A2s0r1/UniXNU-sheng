@@ -140,7 +140,13 @@ def patch_board_toml(path: Path, data_gib: int) -> None:
     )
     if count != 1:
         raise SystemExit(f"error: failed to update macOS data_gib in {path} (matches={count})")
-    path.write_text(head + new_section + rest)
+    updated = head + new_section + rest
+    # Temporary workaround for UniXNU-sheng#282: aks-keybag=1 breaks Privacy & Security admin auth
+    # for ShadowHash users ("ACM data was provided, only a SEP credential can be used").
+    if '"aks-keybag=1", ' in updated:
+        updated = updated.replace('"aks-keybag=1", ', '', 1)
+        print(f"{path}: temporarily stripped aks-keybag=1 (UniXNU-sheng#282)")
+    path.write_text(updated)
     print(f"{path}: set macOS 27.3 data_gib = {data_gib}")
 
 
